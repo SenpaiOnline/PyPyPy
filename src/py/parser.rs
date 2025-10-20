@@ -1,11 +1,11 @@
-use std::str::FromStr;
-use rustpython_parser::{ast, Parse, ParseError};
-use rustpython_parser::ast::{ArgWithDefault, Constant, Expr, ExprCall, Stmt, StmtFunctionDef};
-use thiserror::Error;
-use tracing::{debug, debug_span, warn};
 use crate::py::builder::PyFuncReprBuilder;
 use crate::py::filter::PyFuncFilter;
-use crate::py::types::{DecoratorArgument, PyFuncRepr, PyType};
+use crate::py::types::{DecoratorArgument, PyArgumentSpec, PyFuncRepr};
+use rustpython_parser::ast::{ArgWithDefault, Constant, Expr, ExprCall, Stmt, StmtFunctionDef};
+use rustpython_parser::{Parse, ParseError, ast};
+use std::str::FromStr;
+use thiserror::Error;
+use tracing::{debug_span, warn};
 
 #[derive(Error, Debug)]
 pub(crate) enum PyParserError {
@@ -23,7 +23,10 @@ impl From<ParseError> for PyParserError {
     }
 }
 
-pub(crate) fn process_python_code(source: &str, filter: Option<&PyFuncFilter>) -> Result<Vec<PyFuncRepr>, PyParserError> {
+pub(crate) fn process_python_code(
+    source: &str,
+    filter: Option<&&PyFuncFilter>,
+) -> Result<Vec<PyFuncRepr>, PyParserError> {
     let functions = ast::Suite::parse(source, "<embedded>")?
         .into_iter()
         .filter_map(extract_function_def)
@@ -46,7 +49,7 @@ fn process_function(function: StmtFunctionDef) -> PyFuncRepr {
 
     let mut pyfunc_builder = PyFuncReprBuilder::new();
     pyfunc_builder.name(function.name);
-    
+
     process_decorators(&mut pyfunc_builder, function.decorator_list);
     process_arguments(&mut pyfunc_builder, function.args.args);
 
@@ -67,7 +70,8 @@ fn process_decorators(builder: &mut PyFuncReprBuilder, decorators: Vec<Expr>) {
 
 fn process_decorator_call(builder: &mut PyFuncReprBuilder, call: ExprCall) {
     if let Expr::Name(dec) = *call.func {
-        let args = call.keywords
+        let args = call
+            .keywords
             .into_iter()
             .map(|kw| DecoratorArgument {
                 key: kw.arg.map(|it| it.into()),
@@ -84,9 +88,7 @@ fn process_decorator_call(builder: &mut PyFuncReprBuilder, call: ExprCall) {
 fn extract_constant_value(expr: Expr) -> Constant {
     match expr {
         Expr::Constant(c) => c.value,
-        Expr::Name(name) => {
-            Constant::Str(name.id.into())
-        }
+        Expr::Name(name) => Constant::Str(name.id.into()),
         _ => {
             warn!("Unsupported expression type: {expr:?}");
             Constant::None
@@ -103,9 +105,9 @@ fn process_arguments(builder: &mut PyFuncReprBuilder, args: Vec<ArgWithDefault>)
                         .elts
                         .into_iter()
                         .map(convert_expr_to_constant)
-                        .map(PyType::from)
+                        .map(PyArgumentSpec::from)
                         .collect::<Vec<_>>();
-                    builder.argument(arg.def.arg, PyType::List(Some(list)));
+                    builder.argument(arg.def.arg, PyArgumentSpec::List(Some(list)));
                 }
                 Expr::Constant(expr) => {
                     builder.argument(arg.def.arg, expr.value.into());
@@ -115,10 +117,13 @@ fn process_arguments(builder: &mut PyFuncReprBuilder, args: Vec<ArgWithDefault>)
         } else {
             if let Some(expr) = arg.def.annotation {
                 if let Expr::Name(name) = *expr {
-                    builder.argument(arg.def.arg, PyType::from_str(name.id.as_str()).expect("unknown PyType!"));
+                    builder.argument(
+                        arg.def.arg,
+                        PyArgumentSpec::from_str(name.id.as_str()).expect("unknown PyType!"),
+                    );
                 }
             } else {
-                builder.argument(arg.def.arg, PyType::Dynamic)
+                builder.argument(arg.def.arg, PyArgumentSpec::Dynamic)
             }
         }
     }
@@ -130,24 +135,25 @@ fn convert_expr_to_constant(expr: Expr) -> Constant {
     } else {
         unreachable!("unsupported expression type: {expr:?}");
         // Err(PyParserError::UnknownExpressionType(expr))
-
     }
 }
 
 #[cfg(test)]
 mod tests {
-use super::*;
+    use super::*;
 
     #[test]
     fn simple_hello_world() -> Result<(), PyParserError> {
-        let source = trim_indent(r#"
+        let source = trim_indent(
+            r#"
             def hello_world():
                 print("Hello, World!")
-        "#);
+        "#,
+        );
         let functions = process_python_code(&source, None)?;
 
         let func = functions.first().expect("No function found");
-        assert_eq!(func.name, Some("hello_world".to_owned()));
+        assert_eq!(func.name, "hello_world".to_owned());
         assert!(func.decorators.is_empty());
         assert!(func.arguments.is_empty());
 
@@ -156,14 +162,16 @@ use super::*;
 
     #[test]
     fn simple_hello_world_with_args() -> Result<(), PyParserError> {
-        let source = trim_indent(r#"
+        let source = trim_indent(
+            r#"
             def hello_world(arg1, arg2, arg3):
                 print("Hello, World!")
-        "#);
+        "#,
+        );
         let functions = process_python_code(&source, None)?;
 
         let func = functions.first().expect("No function found");
-        assert_eq!(func.name, Some("hello_world".to_owned()));
+        assert_eq!(func.name, "hello_world".to_owned());
         assert!(func.decorators.is_empty());
         assert_eq!(func.arguments.len(), 3);
 
@@ -172,15 +180,17 @@ use super::*;
 
     #[test]
     fn decorated_hello_world() -> Result<(), PyParserError> {
-        let source = trim_indent(r#"
+        let source = trim_indent(
+            r#"
             @exec_task(immediate_run=True, display_name="Hello...")
             def hello_world():
                 print("Hello, World!")
-        "#);
+        "#,
+        );
         let functions = process_python_code(&source, None)?;
 
         let func = functions.first().expect("No function found");
-        assert_eq!(func.name, Some("hello_world".to_owned()));
+        assert_eq!(func.name, "hello_world".to_owned());
         assert!(func.arguments.is_empty());
 
         let dec = func.decorators.first().expect("No decorator found");

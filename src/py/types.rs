@@ -1,11 +1,13 @@
 use num_bigint::BigInt;
+use pyo3::types::{PyComplex, PyList};
+use pyo3::{Bound, IntoPyObject, IntoPyObjectExt, PyAny, PyErr, Python};
 use rustpython_parser::ast::Constant;
 use std::fmt::{Display, Formatter};
 use std::path::PathBuf;
 use std::str::FromStr;
 
 #[derive(Debug, Clone, Default)]
-pub(crate) enum PyType {
+pub(crate) enum PyArgumentSpec {
     #[default]
     Dynamic,
     Int(Option<BigInt>),
@@ -14,16 +16,70 @@ pub(crate) enum PyType {
     Float(Option<f64>),
     Complex(Option<(f64, f64)>),
     Bytes(Option<Vec<u8>>),
-    List(Option<Vec<PyType>>),
+    List(Option<Vec<PyArgumentSpec>>),
     FilePath(Option<PathBuf>),
     DirPath(Option<PathBuf>),
-    UserDefinedClass(String),
+    UserDefinedType(String),
 }
 
-impl Display for PyType {
+impl PyArgumentSpec {
+    pub(crate) fn parse(&self, input: &str) -> anyhow::Result<PyArg> {
+        use PyArgumentSpec::*;
+        match self {
+            Int(_) => Ok(PyArg::Int(input.parse()?)),
+            Str(_) | Dynamic => Ok(PyArg::Str(input.to_string())),
+            Bool(_) => Ok(PyArg::Bool(input.parse()?)),
+            Float(_) => Ok(PyArg::Float(input.parse()?)),
+            Complex(_) => {
+                let parts: Vec<&str> = input.split(',').collect();
+                if parts.len() != 2 {
+                    anyhow::bail!("Complex numbers must be in 'real,imag' format");
+                }
+                Ok(PyArg::Complex(
+                    parts[0].trim().parse()?,
+                    parts[1].trim().parse()?,
+                ))
+            }
+            Bytes(_) => Ok(PyArg::Bytes(hex::decode(input)?)),
+            FilePath(_) => Ok(PyArg::FilePath(input.into())),
+            DirPath(_) => Ok(PyArg::DirPath(input.into())),
+            List(_) => {
+                let args = input
+                    .split(',')
+                    .map(|s| PyArg::Str(s.trim().to_string()))
+                    .collect();
+                Ok(PyArg::List(args))
+            }
+            UserDefinedType(_) => Ok(PyArg::Str(input.to_string())),
+        }
+    }
+
+    pub(crate) fn default_to_string(&self) -> String {
+        use PyArgumentSpec::*;
+        match self {
+            Int(Some(v)) => v.to_string(),
+            Str(Some(v)) => v.clone(),
+            Bool(Some(v)) => v.to_string(),
+            Bool(None) => "false".to_string(),
+            Float(Some(v)) => v.to_string(),
+            Complex(Some((r, i))) => format!("{r},{i}"),
+            Bytes(Some(v)) => hex::encode(v),
+            FilePath(Some(v)) => v.to_string_lossy().into_owned(),
+            DirPath(Some(v)) => v.to_string_lossy().into_owned(),
+            List(Some(v)) => v
+                .iter()
+                .map(|t| t.default_to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+            _ => String::new(),
+        }
+    }
+}
+
+impl Display for PyArgumentSpec {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        use PyType::*;
-        match self { 
+        use PyArgumentSpec::*;
+        match self {
             Int(_) => write!(f, "[int]"),
             Str(_) | Dynamic => write!(f, "[str]"),
             Bool(_) => write!(f, "[bool]"),
@@ -33,12 +89,12 @@ impl Display for PyType {
             List(_) => write!(f, "[list]"),
             FilePath(_) => write!(f, "[filepath]"),
             DirPath(_) => write!(f, "[dirpath]"),
-            UserDefinedClass(class_name) => write!(f, "[{class_name}]"),
+            UserDefinedType(type_name) => write!(f, "[{type_name}]"),
         }
     }
 }
 
-impl FromStr for PyType {
+impl FromStr for PyArgumentSpec {
     type Err = anyhow::Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -55,7 +111,7 @@ impl FromStr for PyType {
     }
 }
 
-impl From<Constant> for PyType {
+impl From<Constant> for PyArgumentSpec {
     fn from(constant: Constant) -> Self {
         use Constant::*;
         match constant {
@@ -66,17 +122,59 @@ impl From<Constant> for PyType {
             Int(i) => Self::Int(Some(i)),
             Float(f) => Self::Float(Some(f)),
             Complex { real, imag } => Self::Complex(Some((real, imag))),
-            Tuple(t) => Self::List(Some(
-                t.into_iter().map(PyType::from).collect(),
-            )),
+            Tuple(t) => Self::List(Some(t.into_iter().map(PyArgumentSpec::from).collect())),
         }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum PyArg {
+    Int(BigInt),
+    Str(String),
+    Bool(bool),
+    Float(f64),
+    Complex(f64, f64),
+    Bytes(Vec<u8>),
+    List(Vec<PyArg>),
+    FilePath(PathBuf),
+    DirPath(PathBuf),
+}
+
+impl<'py> IntoPyObject<'py> for PyArg {
+    type Target = PyAny;
+
+    type Output = Bound<'py, Self::Target>;
+
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
+        let bound = match self {
+            PyArg::Int(val) => val.into_bound_py_any(py),
+            PyArg::Str(val) => val.into_bound_py_any(py),
+            PyArg::Bool(val) => val.into_bound_py_any(py),
+            PyArg::Float(val) => val.into_bound_py_any(py),
+            PyArg::Bytes(val) => val.into_bound_py_any(py),
+            PyArg::FilePath(val) => val.to_string_lossy().into_bound_py_any(py),
+            PyArg::DirPath(val) => val.to_string_lossy().into_bound_py_any(py),
+            PyArg::Complex(real, imag) => {
+                PyComplex::from_doubles(py, real, imag).into_bound_py_any(py)
+            }
+            PyArg::List(vals) => {
+                let elements = vals
+                    .into_iter()
+                    .map(|v| v.into_bound_py_any(py))
+                    .collect::<Result<Vec<_>, _>>();
+                PyList::new(py, elements)?.into_bound_py_any(py)
+            }
+        };
+        Ok(bound?)
     }
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct Argument {
     pub(crate) name: String,
-    pub(crate) typed_value: PyType,
+    pub(crate) spec: PyArgumentSpec,
 }
 
 #[derive(Debug, Clone)]
