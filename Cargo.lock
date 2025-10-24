@@ -2387,7 +2387,6 @@ dependencies = [
  "rfd",
  "rustpython-parser",
  "slotmap",
- "statum",
  "thiserror 2.0.17",
  "tracing",
  "tracing-subscriber",
@@ -2839,33 +2838,6 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
-
-[[package]]
-name = "statum"
-version = "0.1.48"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4cdc546aa6f03e3cd5c7ac309735491815b68aa0b761dd7856699c3a433e3363"
-dependencies = [
- "statum-core",
- "statum-macros",
-]
-
-[[package]]
-name = "statum-core"
-version = "0.1.48"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b28737acc83eb0b4c4dde33302df7bcc72ce377efbd9d7a1ef2fa68d9df94e6a"
-
-[[package]]
-name = "statum-macros"
-version = "0.1.48"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d5270a6e88a8eed7cc583f8b1ca290708af7fdf2021687491608c7acce7807f7"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn",
-]
 
 [[package]]
 name = "strsim"

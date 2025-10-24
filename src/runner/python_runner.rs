@@ -2,11 +2,12 @@ use crate::py::types::PyArg;
 use pyo3::ffi::PyExc_KeyboardInterrupt;
 use pyo3::types::{PyAnyMethods, PyTuple};
 use pyo3::{Py, PyErr, PyResult, Python, pyclass, pymethods};
+use std::ffi::c_long;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::{ptr, thread};
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 #[derive(Debug)]
 pub(crate) enum RunnerMessage {
@@ -26,7 +27,7 @@ enum RunnerState {
     Running {
         stdout_receiver: Receiver<RunnerMessage>,
         handle: thread::JoinHandle<()>,
-        python_thread_id: Arc<Mutex<Option<i64>>>,
+        python_thread_id: Arc<Mutex<Option<c_long>>>,
     },
 }
 
@@ -104,56 +105,62 @@ impl PythonRunner {
         argument_inputs: Vec<PyArg>,
     ) {
         if self.is_running() {
-            error!("Tried to execute a function while another was already running");
+            warn!("Tried to execute a function while another was already running");
             return;
         }
 
         let (tx, rx) = std::sync::mpsc::channel();
         let python_thread_id = Arc::new(Mutex::new(None));
-        let python_thread_id_clone = python_thread_id.clone();
 
-        let handle = thread::spawn(move || {
-            let tx1 = tx.clone();
-            let result: PyResult<()> = Python::attach(|py| {
-                let threading = py.import("threading")?;
-                let ident = threading.getattr("get_ident")?.call0()?.extract::<i64>()?;
-                *python_thread_id_clone.lock().unwrap() = Some(ident);
+        let handle = thread::spawn({
+            let python_thread_id = python_thread_id.clone();
+            move || {
+                let tx1 = tx.clone();
+                let result: PyResult<()> = Python::attach(|py| {
+                    let threading = py.import("threading")?;
+                    let ident = threading
+                        .getattr("get_ident")?
+                        .call0()?
+                        .extract::<c_long>()?;
+                    *python_thread_id.lock().unwrap() = Some(ident);
 
-                let sys = py.import("sys")?;
-                let stdout = Py::new(py, StdoutCapturer { tx: tx1.clone() })?;
-                sys.setattr("stdout", stdout)?;
+                    let sys = py.import("sys")?;
+                    let stdout = Py::new(py, StdoutCapturer { tx: tx1.clone() })?;
+                    sys.setattr("stdout", stdout)?;
 
-                let importlib_util = py.import("importlib.util")?;
-                let spec = importlib_util
-                    .getattr("spec_from_file_location")?
-                    .call1(("", absolute_module_path.as_path()))?;
-                let module = importlib_util
-                    .getattr("module_from_spec")?
-                    .call1((&spec,))?;
-                spec.getattr("loader")?
-                    .call_method1("exec_module", (&module,))?;
+                    let importlib_util = py.import("importlib.util")?;
+                    let spec = importlib_util
+                        .getattr("spec_from_file_location")?
+                        .call1(("", absolute_module_path.as_path()))?;
+                    let module = importlib_util
+                        .getattr("module_from_spec")?
+                        .call1((&spec,))?;
+                    spec.getattr("loader")?
+                        .call_method1("exec_module", (&module,))?;
 
-                let py_func = module.getattr(&function_name)?;
-                let args = PyTuple::new(py, argument_inputs)?;
-                debug!("Calling {function_name} with {args:?}");
-                let call_result = py_func.call1(args)?.to_string();
+                    let py_func = module.getattr(&function_name)?;
+                    let args = PyTuple::new(py, argument_inputs)?;
+                    debug!("Calling {function_name} with {args:?}");
+                    let call_result = py_func.call1(args)?.to_string();
 
-                tx1.send(RunnerMessage::Result(call_result)).map_err(|e| {
-                    PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string())
-                })?;
+                    tx1.send(RunnerMessage::Result(call_result)).map_err(|e| {
+                        PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string())
+                    })?;
 
-                Ok(())
-            });
-            if let Err(e) = result {
-                Python::attach(|py| {
-                    if e.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py) {
-                        info!("Python script execution was cancelled.");
-                        let _ = tx.send(RunnerMessage::Result("Execution cancelled.".to_string()));
-                    } else {
-                        error!("Python execution error: {e}");
-                        let _ = tx.send(RunnerMessage::Result(e.to_string()));
-                    }
+                    Ok(())
                 });
+                if let Err(e) = result {
+                    Python::attach(|py| {
+                        if e.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py) {
+                            info!("Python script execution was cancelled.");
+                            let _ =
+                                tx.send(RunnerMessage::Result("Execution cancelled.".to_string()));
+                        } else {
+                            error!("Python execution error: {e}");
+                            let _ = tx.send(RunnerMessage::Result(e.to_string()));
+                        }
+                    });
+                }
             }
         });
 
@@ -189,10 +196,10 @@ impl PythonRunner {
 /// 2. `exc` is either a valid pointer to a Python exception object or a null pointer.
 unsafe fn raise_exception_in_thread(
     _: Python,
-    thread_id: i64,
+    thread_id: c_long,
     exc: *mut pyo3::ffi::PyObject,
 ) -> i32 {
-    pyo3::ffi::PyThreadState_SetAsyncExc(thread_id, exc)
+    unsafe { pyo3::ffi::PyThreadState_SetAsyncExc(thread_id, exc) }
 }
 
 #[pyclass]
