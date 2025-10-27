@@ -14,10 +14,10 @@ pub(crate) fn render_function_selector(
     let mut has_change = false;
 
     let mut selected_text = "Select a function".to_owned();
-    if let GuiState::Selected { key, .. } = state {
-        if let Some((_, func)) = repo.get_function(*key) {
-            selected_text = func.name.clone();
-        }
+    if let GuiState::Selected { key, .. } = state
+        && let Some((_, func)) = repo.get_function(*key)
+    {
+        selected_text = func.name.clone();
     }
 
     ui.horizontal(|ui| {

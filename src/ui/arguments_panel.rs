@@ -36,19 +36,19 @@ fn render_argument_input(ui: &mut Ui, arg: &Argument, input: &mut String) {
 }
 
 fn handle_int_input(ui: &mut Ui, input: &mut String, default_val: &Option<BigInt>) {
-    if input.is_empty() {
-        if let Some(val) = default_val {
-            *input = val.to_string();
-        }
+    if input.is_empty()
+        && let Some(val) = default_val
+    {
+        *input = val.to_string();
     }
     ui.text_edit_singleline(input);
 }
 
 fn handle_str_input(ui: &mut Ui, input: &mut String, default_val: &Option<String>) {
-    if input.is_empty() {
-        if let Some(val) = default_val {
-            *input = val.clone();
-        }
+    if input.is_empty()
+        && let Some(val) = default_val
+    {
+        *input = val.clone();
     }
     ui.text_edit_singleline(input);
 }
@@ -61,69 +61,69 @@ fn handle_bool_input(ui: &mut Ui, input: &mut String, _default_val: &Option<bool
 }
 
 fn handle_float_input(ui: &mut Ui, input: &mut String, default_val: &Option<f64>) {
-    if input.is_empty() {
-        if let Some(val) = default_val {
-            *input = val.to_string();
-        }
+    if input.is_empty()
+        && let Some(val) = default_val
+    {
+        *input = val.to_string();
     }
     ui.text_edit_singleline(input);
 }
 
 fn handle_complex_number_input(ui: &mut Ui, input: &mut String, default_val: &Option<(f64, f64)>) {
-    if input.is_empty() {
-        if let Some((real, imag)) = default_val {
-            *input = format!("{real},{imag}");
-        }
+    if input.is_empty()
+        && let Some((real, imag)) = default_val
+    {
+        *input = format!("{real},{imag}");
     }
     ui.text_edit_singleline(input);
 }
 
 fn handle_filepath_input(ui: &mut Ui, input: &mut String, default_val: &Option<PathBuf>) {
-    if input.is_empty() {
-        if let Some(path) = default_val {
-            *input = path.to_string_lossy().into_owned();
-        }
+    if input.is_empty()
+        && let Some(path) = default_val
+    {
+        *input = path.to_string_lossy().into_owned();
     }
-    if ui.button("Select file...").clicked() {
-        if let Some(path) = FileDialog::new().pick_file() {
-            *input = path.to_string_lossy().into_owned();
-        }
+    if ui.button("Select file...").clicked()
+        && let Some(path) = FileDialog::new().pick_file()
+    {
+        *input = path.to_string_lossy().into_owned();
     }
     ui.label(input.as_str());
 }
 
 fn handle_dirpath_input(ui: &mut Ui, input: &mut String, default_val: &Option<PathBuf>) {
-    if input.is_empty() {
-        if let Some(path) = default_val {
-            *input = path.to_string_lossy().into_owned();
-        }
+    if input.is_empty()
+        && let Some(path) = default_val
+    {
+        *input = path.to_string_lossy().into_owned();
     }
-    if ui.button("Select directory...").clicked() {
-        if let Some(path) = FileDialog::new().pick_folder() {
-            *input = path.to_string_lossy().into_owned();
-        }
+    if ui.button("Select directory...").clicked()
+        && let Some(path) = FileDialog::new().pick_folder()
+    {
+        *input = path.to_string_lossy().into_owned();
     }
     ui.label(input.as_str());
 }
 
 fn handle_list_input(ui: &mut Ui, input: &mut String, default_val: &Option<Vec<PyArgumentSpec>>) {
-    if input.is_empty() {
-        if let Some(list) = default_val {
-            *input = list
-                .iter()
-                .map(|x| format!("{x:?}"))
-                .collect::<Vec<_>>()
-                .join(",");
-        }
+    if input.is_empty()
+        && let Some(list) = default_val
+    {
+        *input = list
+            .iter()
+            .map(|x| format!("{x:?}"))
+            .collect::<Vec<_>>()
+            .join(",");
     }
     ui.text_edit_singleline(input);
 }
 
 fn handle_bytes_input(ui: &mut Ui, input: &mut String, default_val: &Option<Vec<u8>>) {
-    if input.is_empty() {
-        if let Some(bytes) = default_val {
-            *input = hex::encode(bytes);
-        }
+    if input.is_empty()
+        && let Some(bytes) = default_val
+    {
+        *input = hex::encode(bytes);
     }
     ui.text_edit_singleline(input);
 }
