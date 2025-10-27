@@ -22,32 +22,119 @@ impl PyFuncFilter {
     }
 
     pub(crate) fn matches(&self, def: &StmtFunctionDef) -> bool {
-        let function_decorator_names = def
-            .decorator_list
-            .iter()
-            .filter_map(|dec| {
-                if let Expr::Call(expr) = dec {
-                    if let Expr::Name(ref name) = *expr.func {
-                        Some(name.id.as_str())
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>();
+        let has_required = self.required_decorators.is_empty()
+            || self.required_decorators.iter().any(|req| {
+                def.decorator_list
+                    .iter()
+                    .filter_map(Self::get_decorator_name)
+                    .any(|name| name == req.as_str())
+            });
 
-        let has_required_decorator = self.decorator_names.is_empty()
-            || self.decorator_names.iter().any(|req_dec| {
-            function_decorator_names.iter().any(|&func_dec| func_dec == req_dec)
+        let has_excluded = self.excluded_decorators.iter().any(|excl| {
+            def.decorator_list
+                .iter()
+                .filter_map(Self::get_decorator_name)
+                .any(|name| name == excl.as_str())
         });
 
-        let has_excluded_decorator = !self.exclude_decorators.is_empty()
-            && self.exclude_decorators.iter().any(|excl_dec| {
-            function_decorator_names.iter().any(|&func_dec| func_dec == excl_dec)
-        });
+        has_required && !has_excluded
+    }
 
-        has_required_decorator && !has_excluded_decorator
+    fn get_decorator_name(dec: &Expr) -> Option<&str> {
+        match dec {
+            Expr::Call(expr) => match &*expr.func {
+                Expr::Name(name) => Some(name.id.as_str()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::{Context, Result, anyhow};
+    use rstest::{fixture, rstest};
+    use rustpython_parser::{Parse, ast};
+
+    #[rstest]
+    #[case::matches_with_required(
+        PyFuncFilter::new().with_decorator("exec_task"),
+        func_with_exec_task_decorator(),
+        true
+    )]
+    #[case::does_not_match_without_required(
+        PyFuncFilter::new().with_decorator("exec_task"),
+        func_without_decorator(),
+        false
+    )]
+    #[case::matches_all_when_no_decorator_is_specified(
+        PyFuncFilter::new(),
+        func_without_decorator(),
+        true
+    )]
+    #[case::excludes_decorator(
+        PyFuncFilter::new().without_decorator("skip_me"),
+        func_with_skip_task_decorator(),
+        false
+    )]
+    #[case::does_not_exclude_other_decorators(
+        PyFuncFilter::new().without_decorator("skip_me"),
+        func_with_exec_task_decorator(),
+        true
+    )]
+    fn test_decorator_filtering(
+        #[case] filter: PyFuncFilter,
+        #[case] source: String,
+        #[case] expected: bool,
+    ) -> Result<()> {
+        let func_def = parse_function(&source)?;
+        assert_eq!(filter.matches(&func_def), expected);
+        Ok(())
+    }
+
+    fn parse_function(source: &str) -> Result<StmtFunctionDef> {
+        let suite = ast::Suite::parse(source, "<test>")?;
+        match suite
+            .into_iter()
+            .next()
+            .context("No statements found in source")?
+        {
+            ast::Stmt::FunctionDef(func_def) => Ok(func_def),
+            _ => Err(anyhow!("Expected function definition")),
+        }
+    }
+
+    #[fixture]
+    fn func_with_exec_task_decorator() -> String {
+        textwrap::dedent(
+            r#"
+            @exec_task()
+            def my_function():
+                pass
+        "#,
+        )
+    }
+
+    #[fixture]
+    fn func_with_skip_task_decorator() -> String {
+        textwrap::dedent(
+            r#"
+            @skip_me()
+            def my_function():
+                pass
+        "#,
+        )
+    }
+
+    #[fixture]
+    fn func_without_decorator() -> String {
+        textwrap::dedent(
+            r#"
+            def my_function():
+                pass
+        "#,
+        )
     }
 }

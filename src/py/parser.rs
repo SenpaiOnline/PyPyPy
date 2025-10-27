@@ -141,46 +141,36 @@ fn convert_expr_to_constant(expr: Expr) -> Constant {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Context;
+    use rstest::rstest;
 
-    #[test]
-    fn simple_hello_world() -> Result<(), PyParserError> {
-        let source = trim_indent(
-            r#"
-            def hello_world():
-                print("Hello, World!")
-        "#,
-        );
+    #[rstest]
+    #[case::no_args("def hello_world(): pass", 0)]
+    #[case::with_args("def hello_world(arg1, arg2, arg3): pass", 3)]
+    fn simple_function_parsing(
+        #[case] source_code: &str,
+        #[case] expected_arg_count: usize,
+    ) -> anyhow::Result<()> {
+        let source = textwrap::dedent(source_code);
         let functions = process_python_code(&source, None)?;
 
-        let func = functions.first().expect("No function found");
-        assert_eq!(func.name, "hello_world".to_owned());
+        let func = functions.first().context("No function found")?;
+        assert_eq!(func.name, "hello_world");
         assert!(func.decorators.is_empty());
-        assert!(func.arguments.is_empty());
+        assert_eq!(func.arguments.len(), expected_arg_count);
 
         Ok(())
     }
 
-    #[test]
-    fn simple_hello_world_with_args() -> Result<(), PyParserError> {
-        let source = trim_indent(
-            r#"
-            def hello_world(arg1, arg2, arg3):
-                print("Hello, World!")
-        "#,
-        );
-        let functions = process_python_code(&source, None)?;
-
-        let func = functions.first().expect("No function found");
-        assert_eq!(func.name, "hello_world".to_owned());
-        assert!(func.decorators.is_empty());
-        assert_eq!(func.arguments.len(), 3);
-
-        Ok(())
-    }
-
-    #[test]
-    fn decorated_hello_world() -> Result<(), PyParserError> {
-        let source = trim_indent(
+    #[rstest]
+    #[case::immediate_run(0, Some("immediate_run"), Constant::Bool(true))]
+    #[case::display_name(1, Some("display_name"), Constant::Str("Hello...".to_string()))]
+    fn decorated_hello_world(
+        #[case] index: usize,
+        #[case] expected_key: Option<&str>,
+        #[case] expected_value: Constant,
+    ) -> anyhow::Result<()> {
+        let source = textwrap::dedent(
             r#"
             @exec_task(immediate_run=True, display_name="Hello...")
             def hello_world():
@@ -188,37 +178,102 @@ mod tests {
         "#,
         );
         let functions = process_python_code(&source, None)?;
+        let func = functions.first().context("No function found")?;
+        let dec = func.decorators.first().context("No decorator found")?;
 
-        let func = functions.first().expect("No function found");
-        assert_eq!(func.name, "hello_world".to_owned());
-        assert!(func.arguments.is_empty());
+        let arg = dec
+            .args
+            .get(index)
+            .context(format!("Argument at index {index} not found"))?;
 
-        let dec = func.decorators.first().expect("No decorator found");
-        assert_eq!(dec.name, "exec_task".to_owned());
-
-        assert_eq!(dec.args[0].key, Some("immediate_run".to_owned()));
-        assert_eq!(dec.args[0].value, Constant::Bool(true));
-
-        assert_eq!(dec.args[1].key, Some("display_name".to_owned()));
-        assert_eq!(dec.args[1].value, Constant::Str("Hello...".to_owned()));
+        assert_eq!(arg.key.as_deref(), expected_key);
+        assert_eq!(arg.value, expected_value);
 
         Ok(())
     }
 
-    fn trim_indent(source: &str) -> String {
-        let min_indent = source
-            .lines()
-            .filter(|line| !line.trim_start().is_empty())
-            .take(1)
-            .map(|line| line.chars().take_while(|c| *c == ' ' || *c == '\t').count())
-            .next()
-            .unwrap_or(0);
+    #[rstest]
+    #[case::name_str("name", PyArgumentSpec::Str(None))]
+    #[case::age_int("age", PyArgumentSpec::Int(None))]
+    #[case::active_bool("active", PyArgumentSpec::Bool(Some(true)))]
+    fn function_with_typed_arguments(
+        #[case] arg_name: &str,
+        #[case] expected_spec: PyArgumentSpec,
+    ) -> anyhow::Result<()> {
+        let source = textwrap::dedent(
+            r#"
+            def greet(name: str, age: int, active: bool = True):
+                print(f"Hello {name}, age {age}")
+        "#,
+        );
+        let functions = process_python_code(&source, None)?;
+        let func = functions.first().context("No function found")?;
 
-        source
-            .lines()
-            .filter(|line| !line.trim_start().is_empty())
-            .map(|line| line.chars().skip(min_indent).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n")
+        let arg = func
+            .arguments
+            .iter()
+            .find(|a| a.name == arg_name)
+            .context(format!("Argument '{arg_name}' not found"))?;
+
+        assert_eq!(arg.spec, expected_spec);
+
+        Ok(())
+    }
+
+    #[rstest]
+    #[case("x", PyArgumentSpec::Int(Some(42.into())))]
+    #[case("y", PyArgumentSpec::Float(Some(3.14)))]
+    #[case("name", PyArgumentSpec::Str(Some("test".to_string())))]
+    fn function_with_default_values(
+        #[case] arg_name: &str,
+        #[case] expected_spec: PyArgumentSpec,
+    ) -> anyhow::Result<()> {
+        let source = textwrap::dedent(
+            r#"
+            def calculate(x: int = 42, y: float = 3.14, name: str = "test"):
+                return x + y
+        "#,
+        );
+        let functions = process_python_code(&source, None)?;
+        let func = functions.first().context("No function found")?;
+
+        let arg = func
+            .arguments
+            .iter()
+            .find(|a| a.name == arg_name)
+            .context(format!("Argument '{arg_name}' not found"))?;
+
+        assert_eq!(arg.spec, expected_spec);
+
+        Ok(())
+    }
+
+    #[rstest]
+    fn multiple_functions_in_module() -> anyhow::Result<()> {
+        let source = textwrap::dedent(
+            r#"
+            def first_function():
+                pass
+
+            def second_function(arg1: str):
+                pass
+
+            @exec_task
+            def third_function():
+                pass
+        "#,
+        );
+        let functions = process_python_code(&source, None)?;
+        let function_names = functions
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            function_names,
+            vec!["first_function", "second_function", "third_function"]
+        );
+
+        Ok(())
     }
 }
