@@ -4,10 +4,11 @@ use pyo3::types::{PyAnyMethods, PyTuple};
 use pyo3::{Py, PyErr, PyResult, Python, pyclass, pymethods};
 use std::ffi::c_long;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::{ptr, thread};
-use tracing::{debug, error, info, warn};
+use tracing::{Instrument, debug, debug_span, error, info, info_span, span, warn};
 
 #[derive(Debug)]
 pub(crate) enum RunnerMessage {
@@ -27,7 +28,7 @@ enum RunnerState {
     Running {
         stdout_receiver: Receiver<RunnerMessage>,
         handle: thread::JoinHandle<()>,
-        python_thread_id: Arc<Mutex<Option<c_long>>>,
+        python_thread_id: Arc<AtomicI64>,
     },
 }
 
@@ -45,29 +46,26 @@ impl PythonRunner {
             python_thread_id, ..
         } = &self.state
         {
-            if let Some(thread_id) = *python_thread_id.lock().unwrap() {
-                debug!(thread_id, "Sending cancellation signal");
-
-                let handle = thread::spawn(move || {
-                    Python::try_attach(|py| unsafe {
-                        match raise_exception_in_thread(py, thread_id, PyExc_KeyboardInterrupt) {
-                            0 => error!(thread_id, "Python thread was not found"),
-                            1 => debug!(thread_id, "Successfully raised exception"),
-                            _ => {
-                                error!(
-                                    thread_id,
-                                    "More than one thread was affected, attempting to cancel..."
-                                );
-                                raise_exception_in_thread(py, thread_id, ptr::null_mut());
-                            }
+            let thread_id = python_thread_id.load(Ordering::Relaxed) as c_long;
+            let handle = thread::spawn(move || {
+                Python::try_attach(|py| unsafe {
+                    match raise_exception_in_thread(py, thread_id, PyExc_KeyboardInterrupt) {
+                        0 => error!(thread_id, "Python thread was not found"),
+                        1 => debug!(thread_id, "Successfully raised exception"),
+                        _ => {
+                            error!(
+                                thread_id,
+                                "More than one thread was affected, attempting to cancel..."
+                            );
+                            raise_exception_in_thread(py, thread_id, ptr::null_mut());
                         }
-                    })
-                });
+                    }
+                })
+            });
 
-                if let Err(e) = handle.join() {
-                    error!(thread_id, err = ?e, "Thread panicked while raising exception")
-                }
-            };
+            if let Err(e) = handle.join() {
+                error!(thread_id, err = ?e, "Thread panicked while raising exception")
+            }
         } else {
             error!("Could not send cancellation signal: Python thread ID not yet available.");
         }
@@ -110,7 +108,7 @@ impl PythonRunner {
         }
 
         let (tx, rx) = std::sync::mpsc::channel();
-        let python_thread_id = Arc::new(Mutex::new(None));
+        let python_thread_id = Arc::new(AtomicI64::default());
 
         let handle = thread::spawn({
             let python_thread_id = python_thread_id.clone();
@@ -118,11 +116,8 @@ impl PythonRunner {
                 let tx1 = tx.clone();
                 let result: PyResult<()> = Python::attach(|py| {
                     let threading = py.import("threading")?;
-                    let ident = threading
-                        .getattr("get_ident")?
-                        .call0()?
-                        .extract::<c_long>()?;
-                    *python_thread_id.lock().unwrap() = Some(ident);
+                    let ident = threading.getattr("get_ident")?.call0()?.extract::<i64>()?;
+                    python_thread_id.store(ident, Ordering::Relaxed);
 
                     let sys = py.import("sys")?;
                     let stdout = Py::new(py, StdoutCapturer { tx: tx1.clone() })?;
@@ -154,7 +149,7 @@ impl PythonRunner {
                         if e.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py) {
                             info!("Python script execution was cancelled.");
                             let _ =
-                                tx.send(RunnerMessage::Result("Execution cancelled.".to_string()));
+                                tx.send(RunnerMessage::Result("Execution cancelled".to_owned()));
                         } else {
                             error!("Python execution error: {e}");
                             let _ = tx.send(RunnerMessage::Result(e.to_string()));
@@ -178,7 +173,7 @@ impl PythonRunner {
 ///
 /// # Arguments
 ///
-/// * `_`: The `pyo3` marker token, proving the GIL is held.
+/// * `_py`: The `pyo3` marker token, proving the GIL is held.
 /// * `thread_id`: The Python-level thread identifier of the target thread.
 /// * `exc`: A pointer to a Python exception object to be raised, or a null pointer
 ///   to clear any pending asynchronous exception for the thread.
@@ -195,7 +190,7 @@ impl PythonRunner {
 /// 1. `thread_id` is a valid, active Python thread identifier.
 /// 2. `exc` is either a valid pointer to a Python exception object or a null pointer.
 unsafe fn raise_exception_in_thread(
-    _: Python,
+    _py: Python,
     thread_id: c_long,
     exc: *mut pyo3::ffi::PyObject,
 ) -> i32 {
