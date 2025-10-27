@@ -1,3 +1,4 @@
+use crate::py::parser::PyParserError;
 use num_bigint::BigInt;
 use pyo3::types::{PyComplex, PyList};
 use pyo3::{Bound, IntoPyObject, IntoPyObjectExt, PyAny, PyErr, Python};
@@ -95,7 +96,7 @@ impl Display for PyArgumentSpec {
 }
 
 impl FromStr for PyArgumentSpec {
-    type Err = anyhow::Error;
+    type Err = PyParserError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_lowercase().as_str() {
@@ -106,7 +107,7 @@ impl FromStr for PyArgumentSpec {
             "complex" => Ok(Self::Complex(None)),
             "filepath" => Ok(Self::FilePath(None)),
             "dirpath" => Ok(Self::DirPath(None)),
-            _ => anyhow::bail!("unknown type: {s}"),
+            _ => Err(Self::Err::UnexpectedSpec(format!("unknown type: {s}"))),
         }
     }
 }
@@ -148,7 +149,7 @@ impl<'py> IntoPyObject<'py> for PyArg {
     type Error = PyErr;
 
     fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
-        let bound = match self {
+        match self {
             PyArg::Int(val) => val.into_bound_py_any(py),
             PyArg::Str(val) => val.into_bound_py_any(py),
             PyArg::Bool(val) => val.into_bound_py_any(py),
@@ -166,8 +167,7 @@ impl<'py> IntoPyObject<'py> for PyArg {
                     .collect::<Result<Vec<_>, _>>();
                 PyList::new(py, elements)?.into_bound_py_any(py)
             }
-        };
-        Ok(bound?)
+        }
     }
 }
 

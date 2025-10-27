@@ -7,7 +7,7 @@ use crate::ui::function_selector::render_function_selector;
 use crate::ui::output_panel::render_output_panel;
 use egui::Ui;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Default, Debug)]
 pub(crate) enum GuiState {
@@ -36,7 +36,7 @@ impl App {
         }
     }
 
-    fn render_execution_controls(&mut self, ui: &mut Ui, func: &PyFuncRepr, path: &PathBuf) {
+    fn render_execution_controls(&mut self, ui: &mut Ui, func: &PyFuncRepr, path: &Path) {
         let argument_inputs = if let GuiState::Selected {
             argument_inputs, ..
         } = &self.state
@@ -66,7 +66,8 @@ impl App {
 
             match parsed_args {
                 Ok(args) => {
-                    self.runner.execute(func.name.clone(), path.clone(), args);
+                    self.runner
+                        .execute(func.name.clone(), path.to_path_buf(), args);
                 }
                 Err(e) => {
                     self.call_result = format!("Argument parsing error: {e}");

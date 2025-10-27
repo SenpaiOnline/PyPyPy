@@ -31,7 +31,7 @@ pub(crate) fn process_py_module(
                 .map(|content| (path, content))
         })
         .filter_map(
-            move |(path, content)| match process_python_code(&content, filter.as_ref()) {
+            move |(path, content)| match process_python_code(&content, filter) {
                 Ok(vec) => Some((path, vec)),
                 Err(err) => {
                     error!("Failed to process python module at {path:?}, due to {err}");

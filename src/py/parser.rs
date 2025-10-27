@@ -2,58 +2,54 @@ use crate::py::builder::PyFuncReprBuilder;
 use crate::py::filter::PyFuncFilter;
 use crate::py::types::{DecoratorArgument, PyArgumentSpec, PyFuncRepr};
 use rustpython_parser::ast::{ArgWithDefault, Constant, Expr, ExprCall, Stmt, StmtFunctionDef};
-use rustpython_parser::{Parse, ParseError, ast};
+use rustpython_parser::{Parse, ast};
 use std::str::FromStr;
 use thiserror::Error;
-use tracing::{debug_span, warn};
+use tracing::{debug_span, error, warn};
 
 #[derive(Error, Debug)]
 pub(crate) enum PyParserError {
-    #[error("Unknown decorator type: {0:?}")]
-    UnknownDecoratorType(Expr),
-    #[error("Unknown expression type: {0:?}")]
-    UnknownExpressionType(Expr),
-    #[error("RustPython's parser error: {0}")]
-    RustPythonParseError(ParseError),
-}
-
-impl From<ParseError> for PyParserError {
-    fn from(value: ParseError) -> Self {
-        Self::RustPythonParseError(value)
-    }
+    #[error("Unknown expression: {0:?}")]
+    UnexpectedExpression(Expr),
+    #[error("Unknown spec: {0}")]
+    UnexpectedSpec(String),
+    #[error(transparent)]
+    RustPythonParseError(#[from] rustpython_parser::ParseError),
 }
 
 pub(crate) fn process_python_code(
     source: &str,
-    filter: Option<&&PyFuncFilter>,
+    filter: Option<&PyFuncFilter>,
 ) -> Result<Vec<PyFuncRepr>, PyParserError> {
     let functions = ast::Suite::parse(source, "<embedded>")?
         .into_iter()
-        .filter_map(extract_function_def)
-        .filter(|def| filter.map_or(true, |f| f.matches(def)))
+        .filter_map(|stmt| match stmt {
+            Stmt::FunctionDef(func) => Some(func),
+            _ => None,
+        })
+        .filter(|def| filter.is_none_or(|f| f.matches(def)))
         .map(process_function)
+        .filter_map(|result| match result {
+            Ok(f) => Some(f),
+            Err(e) => {
+                error!("Failed to process function: {e:?}");
+                None
+            }
+        })
         .collect();
     Ok(functions)
 }
 
-fn extract_function_def(stmt: Stmt) -> Option<StmtFunctionDef> {
-    if let Stmt::FunctionDef(func) = stmt {
-        Some(func)
-    } else {
-        None
-    }
-}
-
-fn process_function(function: StmtFunctionDef) -> PyFuncRepr {
+fn process_function(function: StmtFunctionDef) -> Result<PyFuncRepr, PyParserError> {
     let _span = debug_span!("", fn = %function.name).entered();
 
     let mut pyfunc_builder = PyFuncReprBuilder::new();
     pyfunc_builder.name(function.name);
 
     process_decorators(&mut pyfunc_builder, function.decorator_list);
-    process_arguments(&mut pyfunc_builder, function.args.args);
+    process_arguments(&mut pyfunc_builder, function.args.args)?;
 
-    pyfunc_builder.build()
+    Ok(pyfunc_builder.build())
 }
 
 fn process_decorators(builder: &mut PyFuncReprBuilder, decorators: Vec<Expr>) {
@@ -63,6 +59,7 @@ fn process_decorators(builder: &mut PyFuncReprBuilder, decorators: Vec<Expr>) {
             Expr::Name(dec) => builder.decorator(dec.id, Vec::new()),
             _ => {
                 warn!("Unknown decorator type: {decorator:?}");
+                continue;
             }
         }
     }
@@ -96,45 +93,51 @@ fn extract_constant_value(expr: Expr) -> Constant {
     }
 }
 
-fn process_arguments(builder: &mut PyFuncReprBuilder, args: Vec<ArgWithDefault>) {
-    for arg in args {
-        if let Some(expr) = arg.default {
-            match *expr {
-                Expr::List(listexpr) => {
-                    let list = listexpr
-                        .elts
-                        .into_iter()
-                        .map(convert_expr_to_constant)
-                        .map(PyArgumentSpec::from)
-                        .collect::<Vec<_>>();
-                    builder.argument(arg.def.arg, PyArgumentSpec::List(Some(list)));
-                }
-                Expr::Constant(expr) => {
-                    builder.argument(arg.def.arg, expr.value.into());
-                }
-                _ => unreachable!("unsupported expression type: {expr:?}"),
-            }
-        } else {
-            if let Some(expr) = arg.def.annotation {
-                if let Expr::Name(name) = *expr {
-                    builder.argument(
-                        arg.def.arg,
-                        PyArgumentSpec::from_str(name.id.as_str()).expect("unknown PyType!"),
-                    );
-                }
-            } else {
-                builder.argument(arg.def.arg, PyArgumentSpec::Dynamic)
-            }
+fn parse_default_value(expr: Expr) -> Result<PyArgumentSpec, PyParserError> {
+    match expr {
+        Expr::List(listexpr) => {
+            let list = listexpr
+                .elts
+                .into_iter()
+                .map(extract_constant_from_expr)
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .map(PyArgumentSpec::from)
+                .collect();
+            Ok(PyArgumentSpec::List(Some(list)))
         }
+        Expr::Constant(c) => Ok(c.value.into()),
+        unsupported => Err(PyParserError::UnexpectedExpression(unsupported)),
     }
 }
 
-fn convert_expr_to_constant(expr: Expr) -> Constant {
-    if let Expr::Constant(c) = expr {
-        c.value
-    } else {
-        unreachable!("unsupported expression type: {expr:?}");
-        // Err(PyParserError::UnknownExpressionType(expr))
+fn parse_type_annotation(expr: Expr) -> Result<PyArgumentSpec, PyParserError> {
+    match expr {
+        Expr::Name(name) => PyArgumentSpec::from_str(&name.id),
+        _ => Ok(PyArgumentSpec::Dynamic),
+    }
+}
+
+fn process_arguments(
+    builder: &mut PyFuncReprBuilder,
+    args: Vec<ArgWithDefault>,
+) -> Result<(), PyParserError> {
+    for arg in args {
+        let spec = match (arg.default, arg.def.annotation) {
+            (Some(default_expr), _) => parse_default_value(*default_expr),
+            (None, Some(annotation)) => parse_type_annotation(*annotation),
+            (None, None) => Ok(PyArgumentSpec::Dynamic),
+        };
+
+        builder.argument(arg.def.arg, spec?);
+    }
+    Ok(())
+}
+
+fn extract_constant_from_expr(expr: Expr) -> Result<Constant, PyParserError> {
+    match expr {
+        Expr::Constant(c) => Ok(c.value),
+        unsupported => Err(PyParserError::UnexpectedExpression(unsupported)),
     }
 }
 
