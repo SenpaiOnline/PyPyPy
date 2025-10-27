@@ -2,8 +2,8 @@ use rustpython_parser::ast::{Expr, StmtFunctionDef};
 
 #[derive(Default)]
 pub(crate) struct PyFuncFilter {
-    decorator_names: Vec<String>,
-    exclude_decorators: Vec<String>,
+    required_decorators: Vec<String>,
+    excluded_decorators: Vec<String>,
 }
 
 impl PyFuncFilter {
@@ -12,12 +12,12 @@ impl PyFuncFilter {
     }
 
     pub(crate) fn with_decorator(mut self, name: impl Into<String>) -> Self {
-        self.decorator_names.push(name.into());
+        self.required_decorators.push(name.into());
         self
     }
 
-    pub(crate) fn exclude_decorator(mut self, name: impl Into<String>) -> Self {
-        self.exclude_decorators.push(name.into());
+    pub(crate) fn without_decorator(mut self, name: impl Into<String>) -> Self {
+        self.excluded_decorators.push(name.into());
         self
     }
 

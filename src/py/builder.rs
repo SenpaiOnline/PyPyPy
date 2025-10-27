@@ -16,10 +16,10 @@ impl PyFuncReprBuilder {
         self.name = name.into();
     }
 
-    pub(crate) fn argument(&mut self, name: impl Into<String>, typed_value: PyArgumentSpec) {
+    pub(crate) fn argument(&mut self, name: impl Into<String>, spec: PyArgumentSpec) {
         self.arguments.push(Argument {
             name: name.into(),
-            spec: typed_value,
+            spec,
         });
     }
 
