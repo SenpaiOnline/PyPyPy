@@ -14,9 +14,16 @@ use rfd::FileDialog;
 use std::env;
 use std::process::exit;
 use tracing::error;
+use tracing_subscriber::EnvFilter;
 
 fn main() -> Result<(), eframe::Error> {
-    tracing_subscriber::fmt::init();
+    tracing_subscriber::fmt()
+        .compact()
+        .with_target(true)
+        .with_thread_ids(true)
+        .with_env_filter(EnvFilter::from_default_env())
+        .init();
+
     let args = Args::parse();
 
     let module_path = args
