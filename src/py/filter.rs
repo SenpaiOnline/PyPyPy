@@ -1,9 +1,10 @@
-use rustpython_parser::ast::{Expr, StmtFunctionDef};
+use rustpython_parser::ast::Expr;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct PyFuncFilter {
     required_decorators: Vec<String>,
     excluded_decorators: Vec<String>,
+    exclude_private: bool,
 }
 
 impl PyFuncFilter {
@@ -16,36 +17,54 @@ impl PyFuncFilter {
         self
     }
 
+    #[cfg(test)]
     pub(crate) fn without_decorator(mut self, name: impl Into<String>) -> Self {
         self.excluded_decorators.push(name.into());
         self
     }
 
-    pub(crate) fn matches(&self, def: &StmtFunctionDef) -> bool {
-        let has_required = self.required_decorators.is_empty()
-            || self.required_decorators.iter().any(|req| {
-                def.decorator_list
+    pub(crate) fn exclude_private(mut self, exclude: bool) -> Self {
+        self.exclude_private = exclude;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn matches(&self, def: &rustpython_parser::ast::StmtFunctionDef) -> bool {
+        self.matches_parts(def.name.as_str(), &def.decorator_list)
+    }
+
+    pub(crate) fn matches_parts(&self, fn_name: &str, decorator_list: &[Expr]) -> bool {
+        let has_required_decorator = !self.required_decorators.is_empty()
+            && self.required_decorators.iter().any(|req| {
+                decorator_list
                     .iter()
                     .filter_map(Self::get_decorator_name)
                     .any(|name| name == req.as_str())
             });
 
+        if !self.required_decorators.is_empty() && !has_required_decorator {
+            return false;
+        }
+
+        if self.exclude_private && !has_required_decorator && fn_name.starts_with('_') {
+            return false;
+        }
+
         let has_excluded = self.excluded_decorators.iter().any(|excl| {
-            def.decorator_list
+            decorator_list
                 .iter()
                 .filter_map(Self::get_decorator_name)
                 .any(|name| name == excl.as_str())
         });
 
-        has_required && !has_excluded
+        !has_excluded
     }
 
     fn get_decorator_name(dec: &Expr) -> Option<&str> {
         match dec {
-            Expr::Call(expr) => match &*expr.func {
-                Expr::Name(name) => Some(name.id.as_str()),
-                _ => None,
-            },
+            Expr::Name(name) => Some(name.id.as_str()),
+            Expr::Attribute(attr) => Some(attr.attr.as_str()),
+            Expr::Call(expr) => Self::get_decorator_name(&expr.func),
             _ => None,
         }
     }
@@ -56,12 +75,31 @@ mod tests {
     use super::*;
     use anyhow::{Context, Result, anyhow};
     use rstest::{fixture, rstest};
+    use rustpython_parser::ast::StmtFunctionDef;
     use rustpython_parser::{Parse, ast};
 
     #[rstest]
-    #[case::matches_with_required(
+    #[case::matches_call_decorator(
         PyFuncFilter::new().with_decorator("exec_task"),
-        func_with_exec_task_decorator(),
+        func_with_exec_task_call(),
+        true
+    )]
+    #[case::matches_bare_name_decorator(
+        PyFuncFilter::new().with_decorator("exec_task"),
+        "
+@exec_task
+def my_function():
+    pass
+".to_owned(),
+        true
+    )]
+    #[case::matches_qualified_attribute_decorator(
+        PyFuncFilter::new().with_decorator("exec_task"),
+        "
+@runner.exec_task()
+def my_function():
+    pass
+".to_owned(),
         true
     )]
     #[case::does_not_match_without_required(
@@ -74,6 +112,14 @@ mod tests {
         func_without_decorator(),
         true
     )]
+    #[case::excludes_private_functions_when_enabled(
+        PyFuncFilter::new().exclude_private(true),
+        "
+def _internal_helper():
+    pass
+".to_owned(),
+        false
+    )]
     #[case::excludes_decorator(
         PyFuncFilter::new().without_decorator("skip_me"),
         func_with_skip_task_decorator(),
@@ -81,7 +127,7 @@ mod tests {
     )]
     #[case::does_not_exclude_other_decorators(
         PyFuncFilter::new().without_decorator("skip_me"),
-        func_with_exec_task_decorator(),
+        func_with_exec_task_call(),
         true
     )]
     fn test_decorator_filtering(
@@ -107,7 +153,7 @@ mod tests {
     }
 
     #[fixture]
-    fn func_with_exec_task_decorator() -> String {
+    fn func_with_exec_task_call() -> String {
         textwrap::dedent(
             r#"
             @exec_task()

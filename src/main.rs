@@ -5,10 +5,8 @@ mod py;
 mod runner;
 mod ui;
 
-use crate::args::Args;
-use crate::py::filter::PyFuncFilter;
-
 use crate::app::App;
+use crate::args::Args;
 use clap::Parser;
 use rfd::FileDialog;
 use std::env;
@@ -34,16 +32,14 @@ fn main() -> Result<(), eframe::Error> {
                 .pick_folder()
         })
         .unwrap_or_else(|| {
-            error!("No Python module is provided");
+            error!("No Python module or directory is provided");
             exit(-1);
         });
-
-    let func_filter = PyFuncFilter::new().with_decorator("exec_task");
 
     eframe::run_native(
         "Py.Py.Py",
         eframe::NativeOptions::default(),
-        Box::new(|_| Ok(Box::new(App::new(module_path, func_filter)))),
+        Box::new(|_| Ok(Box::new(App::new(module_path)))),
     )?;
 
     Ok(())

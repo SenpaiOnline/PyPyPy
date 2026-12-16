@@ -11,9 +11,11 @@ strip = true
 panic = "abort"
 
 [dependencies]
-pyo3 = { version = "~0.27", default-features = false, features = ["auto-initialize", "macros", "num-bigint", "generate-import-lib", "abi3-py37"] }
 rustpython-parser = { version = "~0.4", default-features = false, features = ["num-bigint"] }
-num-bigint = "*"
+num-bigint = "~0.4"
+serde = { version = "~1.0", features = ["derive"] }
+serde_json = "~1.0"
+tempfile = "~3"
 walkdir = "~2.5"
 tracing = "~0.1"
 tracing-subscriber = { version = "~0.3", features = ["env-filter"] }
