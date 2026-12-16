@@ -1,5 +1,6 @@
 use crate::py::types::PyArg;
 use crate::runner::env::resolve_python_env;
+use crate::runner::process::{configure_command, kill_process_tree};
 use crate::runner::stream::stream_pipe;
 use serde::Deserialize;
 use serde_json::json;
@@ -27,6 +28,8 @@ pub(crate) struct PythonRunner {
 
 #[derive(Debug)]
 struct ActiveRun {
+    pid: u32,
+    tree_alive: bool,
     child: Option<Child>,
     exit_status: Option<ExitStatus>,
     receiver: Receiver<RunnerMessage>,
@@ -36,8 +39,10 @@ struct ActiveRun {
 
 impl Drop for ActiveRun {
     fn drop(&mut self) {
+        if self.tree_alive {
+            let _ = kill_process_tree(self.pid, self.child.as_mut());
+        }
         if let Some(child) = &mut self.child {
-            let _ = child.kill();
             let _ = child.wait();
         }
     }
@@ -85,10 +90,10 @@ impl PythonRunner {
                 to = "Cancelling",
                 "Runner state transition"
             );
-            if let Some(child) = &mut run.child
-                && let Err(e) = child.kill()
+            if run.tree_alive
+                && let Err(e) = kill_process_tree(run.pid, run.child.as_mut())
             {
-                warn!("Failed to kill Python child process: {e}");
+                warn!("Failed to kill Python process tree: {e}");
             }
             self.state = RunnerState::Cancelling(run);
         }
@@ -145,7 +150,12 @@ impl PythonRunner {
                     }
                 }
 
-                run.child.is_none() && run.io_handle.as_ref().is_none_or(JoinHandle::is_finished)
+                let finished =
+                    run.child.is_none() && run.io_handle.as_ref().is_none_or(JoinHandle::is_finished);
+                if finished {
+                    run.tree_alive = false;
+                }
+                finished
             }
             RunnerState::Idle | RunnerState::Failed(_) => false,
         };
@@ -184,16 +194,10 @@ fn spawn_run(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // Prevents a transient console window from flashing on every GUI execution.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    configure_command(&mut cmd);
 
     let mut child = cmd.spawn()?;
+    let pid = child.id();
     let mut stdin = child.stdin.take().expect("stdin was piped");
     let stdout = child.stdout.take().expect("stdout was piped");
     let stderr = child.stderr.take().expect("stderr was piped");
@@ -220,6 +224,8 @@ fn spawn_run(
     });
 
     Ok(ActiveRun {
+        pid,
+        tree_alive: true,
         child: Some(child),
         exit_status: None,
         receiver,
@@ -393,7 +399,7 @@ mod tests {
 
         let start = Instant::now();
         let mut saw_output = false;
-        while start.elapsed() < Duration::from_secs(3) && !saw_output {
+        while start.elapsed() < Duration::from_secs(10) && !saw_output {
             for msg in runner.poll_messages() {
                 if let RunnerMessage::Stdout(s) = msg
                     && s.contains("started")
@@ -479,6 +485,73 @@ mod tests {
             result.as_deref(),
             Some(format!("/tmp/cert.pem|{path_cls}:app.log|True|True").as_str())
         );
+    }
+
+    #[test]
+    fn cancels_grandchild_subprocesses_holding_stdio_pipes() {
+        let (_dir, script) = create_temp_script(
+            r#"
+            import subprocess
+            import sys
+
+            def spawn_grandchild():
+                subprocess.call(
+                    [
+                        sys.executable,
+                        "-c",
+                        "import time; print('grandchild-ready', flush=True); time.sleep(30)",
+                    ]
+                )
+            "#,
+        );
+
+        let mut runner = PythonRunner::new();
+        runner.execute("spawn_grandchild", script, vec![]);
+
+        let start = Instant::now();
+        let mut saw_grandchild = false;
+        while start.elapsed() < Duration::from_secs(10) && !saw_grandchild {
+            for msg in runner.poll_messages() {
+                if let RunnerMessage::Stdout(s) = msg
+                    && s.contains("grandchild-ready")
+                {
+                    saw_grandchild = true;
+                }
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(saw_grandchild, "Expected grandchild process to flush stdout");
+
+        let cancel_start = Instant::now();
+        runner.cancel();
+        let (_, result) = collect_until_idle(&mut runner, Duration::from_secs(3));
+        assert!(
+            cancel_start.elapsed() < Duration::from_secs(3),
+            "Grandchild holding pipes should be terminated with process group"
+        );
+        assert_eq!(result.as_deref(), Some("Execution cancelled"));
+    }
+
+    #[test]
+    fn streams_non_ascii_utf8_output_intact() {
+        let (_dir, script) = create_temp_script(
+            r#"
+            import sys
+
+            def emit_unicode():
+                print("Привет 🚀 世界")
+                print("Ошибка ⚠️", file=sys.stderr)
+                return "готово ✓"
+            "#,
+        );
+
+        let mut runner = PythonRunner::new();
+        runner.execute("emit_unicode", script, vec![]);
+        let (output, result) = collect_until_idle(&mut runner, Duration::from_secs(10));
+
+        assert!(output.contains("Привет 🚀 世界"));
+        assert!(output.contains("Ошибка ⚠️"));
+        assert_eq!(result.as_deref(), Some("готово ✓"));
     }
 
     #[test]

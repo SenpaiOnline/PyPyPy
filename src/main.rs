@@ -1,5 +1,6 @@
 mod app;
 mod args;
+mod blocking;
 mod function_repo;
 mod py;
 mod runner;
@@ -8,13 +9,9 @@ mod ui;
 use crate::app::App;
 use crate::args::Args;
 use clap::Parser;
-use rfd::FileDialog;
-use std::env;
-use std::process::exit;
-use tracing::error;
 use tracing_subscriber::EnvFilter;
 
-fn main() -> Result<(), eframe::Error> {
+fn main() -> iced::Result {
     tracing_subscriber::fmt()
         .compact()
         .with_target(true)
@@ -23,24 +20,17 @@ fn main() -> Result<(), eframe::Error> {
         .init();
 
     let args = Args::parse();
+    let initial_path = args.module_path;
 
-    let module_path = args
-        .module_path
-        .or_else(|| {
-            FileDialog::new()
-                .set_directory(env::current_dir().ok()?)
-                .pick_folder()
-        })
-        .unwrap_or_else(|| {
-            error!("No Python module or directory is provided");
-            exit(-1);
-        });
-
-    eframe::run_native(
-        "Py.Py.Py",
-        eframe::NativeOptions::default(),
-        Box::new(|_| Ok(Box::new(App::new(module_path)))),
-    )?;
-
-    Ok(())
+    iced::application(
+        move || App::boot(initial_path.clone()),
+        App::update,
+        App::view,
+    )
+    .title(App::title)
+    .theme(App::theme)
+    .subscription(App::subscription)
+    .window_size((1060.0, 720.0))
+    .centered()
+    .run()
 }

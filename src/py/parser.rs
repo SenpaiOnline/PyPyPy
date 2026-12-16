@@ -11,17 +11,35 @@ use std::str::FromStr;
 use thiserror::Error;
 use tracing::{debug_span, warn};
 
-#[derive(Error, Debug)]
-pub(crate) enum PyParserError {
-    #[error(transparent)]
-    RustPythonParseError(#[from] rustpython_parser::ParseError),
+#[derive(Error, Debug, Clone, PartialEq, Eq)]
+#[error("line {line}:{column}: {message}")]
+pub(crate) struct PyParserError {
+    pub(crate) line: usize,
+    pub(crate) column: usize,
+    pub(crate) message: String,
+}
+
+impl PyParserError {
+    fn from_parse_error(source: &str, err: rustpython_parser::ParseError) -> Self {
+        let byte_offset = (u32::from(err.offset) as usize).min(source.len());
+        let prefix = &source[..source.floor_char_boundary(byte_offset)];
+        let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+        let line_start = prefix.rfind('\n').map_or(0, |idx| idx + 1);
+        let column = prefix[line_start..].chars().count() + 1;
+        Self {
+            line,
+            column,
+            message: err.error.to_string(),
+        }
+    }
 }
 
 pub(crate) fn process_python_code(
     source: &str,
     filter: Option<&PyFuncFilter>,
 ) -> Result<Vec<PyFuncRepr>, PyParserError> {
-    let functions = ast::Suite::parse(source, "<embedded>")?
+    let functions = ast::Suite::parse(source, "<embedded>")
+        .map_err(|err| PyParserError::from_parse_error(source, err))?
         .into_iter()
         .filter_map(|stmt| match stmt {
             Stmt::FunctionDef(func) => Some((func.name, func.decorator_list, func.args)),
@@ -523,5 +541,14 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    #[test]
+    fn reports_one_based_line_and_char_column_on_syntax_error() {
+        let source = "x = '🦀'\ndef broken(:\n    pass\n";
+        let err = process_python_code(source, None).unwrap_err();
+        assert_eq!(err.line, 2);
+        assert_eq!(err.column, 12);
+        assert!(err.to_string().starts_with("line 2:12:"));
     }
 }

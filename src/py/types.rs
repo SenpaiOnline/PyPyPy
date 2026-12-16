@@ -220,7 +220,7 @@ impl PyArgumentSpec {
         }
     }
 
-    fn type_label(&self) -> String {
+    pub(crate) fn type_label(&self) -> String {
         use PyArgumentSpec::*;
         match self {
             Int(_) => "int".to_owned(),

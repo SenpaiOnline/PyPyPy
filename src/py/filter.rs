@@ -1,3 +1,4 @@
+use crate::py::types::PyFuncRepr;
 use rustpython_parser::ast::Expr;
 
 #[derive(Default, Clone)]
@@ -34,13 +35,28 @@ impl PyFuncFilter {
     }
 
     pub(crate) fn matches_parts(&self, fn_name: &str, decorator_list: &[Expr]) -> bool {
+        self.matches_names(
+            fn_name,
+            decorator_list.iter().filter_map(Self::get_decorator_name),
+        )
+    }
+
+    pub(crate) fn matches_repr(&self, func: &PyFuncRepr) -> bool {
+        self.matches_names(
+            &func.name,
+            func.decorators.iter().map(|dec| dec.name.as_str()),
+        )
+    }
+
+    fn matches_names<'a, I>(&self, fn_name: &str, decorator_names: I) -> bool
+    where
+        I: Iterator<Item = &'a str> + Clone,
+    {
         let has_required_decorator = !self.required_decorators.is_empty()
-            && self.required_decorators.iter().any(|req| {
-                decorator_list
-                    .iter()
-                    .filter_map(Self::get_decorator_name)
-                    .any(|name| name == req.as_str())
-            });
+            && self
+                .required_decorators
+                .iter()
+                .any(|req| decorator_names.clone().any(|name| name == req.as_str()));
 
         if !self.required_decorators.is_empty() && !has_required_decorator {
             return false;
@@ -50,12 +66,10 @@ impl PyFuncFilter {
             return false;
         }
 
-        let has_excluded = self.excluded_decorators.iter().any(|excl| {
-            decorator_list
-                .iter()
-                .filter_map(Self::get_decorator_name)
-                .any(|name| name == excl.as_str())
-        });
+        let has_excluded = self
+            .excluded_decorators
+            .iter()
+            .any(|excl| decorator_names.clone().any(|name| name == excl.as_str()));
 
         !has_excluded
     }
