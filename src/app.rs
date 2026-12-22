@@ -590,7 +590,7 @@ impl App {
             return;
         };
 
-        let parsed_args: Result<Vec<PyArg>, _> = func
+        let parsed_args: Result<Vec<PyArg>, String> = func
             .arguments
             .iter()
             .map(|arg| {
@@ -602,7 +602,9 @@ impl App {
                         &fallback
                     }
                 };
-                arg.spec.parse_input(input)
+                arg.spec
+                    .parse_input(input)
+                    .map_err(|e| format!("'{}': {e}", arg.name))
             })
             .collect();
 

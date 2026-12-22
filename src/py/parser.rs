@@ -5,19 +5,27 @@ use crate::py::types::{
 };
 use rustpython_parser::ast::{Arguments, Constant, Expr, ExprCall, Operator, Stmt, UnaryOp};
 use rustpython_parser::{Parse, ast};
+use std::error::Error;
+use std::fmt;
 use std::ops::Neg;
 use std::path::PathBuf;
 use std::str::FromStr;
-use thiserror::Error;
 use tracing::{debug_span, warn};
 
-#[derive(Error, Debug, Clone, PartialEq, Eq)]
-#[error("line {line}:{column}: {message}")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PyParserError {
     pub(crate) line: usize,
     pub(crate) column: usize,
     pub(crate) message: String,
 }
+
+impl fmt::Display for PyParserError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "line {}:{}: {}", self.line, self.column, self.message)
+    }
+}
+
+impl Error for PyParserError {}
 
 impl PyParserError {
     fn from_parse_error(source: &str, err: rustpython_parser::ParseError) -> Self {

@@ -115,7 +115,7 @@ impl PyArgumentSpec {
         }
     }
 
-    pub(crate) fn parse_input(&self, input: &ArgInput) -> anyhow::Result<PyArg> {
+    pub(crate) fn parse_input(&self, input: &ArgInput) -> Result<PyArg, String> {
         if let Self::Optional { inner, .. } = self {
             if input.is_none {
                 return Ok(PyArg::None);
@@ -125,24 +125,45 @@ impl PyArgumentSpec {
         self.parse(&input.text)
     }
 
-    pub(crate) fn parse(&self, input: &str) -> anyhow::Result<PyArg> {
+    pub(crate) fn parse(&self, input: &str) -> Result<PyArg, String> {
         use PyArgumentSpec::*;
         match self {
-            Int(_) => Ok(PyArg::Int(input.trim().parse()?)),
+            Int(_) => input
+                .trim()
+                .parse()
+                .map(PyArg::Int)
+                .map_err(|e: num_bigint::ParseBigIntError| e.to_string()),
             Str(_) | Dynamic | UserDefinedType { .. } => Ok(PyArg::Str(input.to_owned())),
-            Bool(_) => Ok(PyArg::Bool(input.trim().parse()?)),
-            Float(_) => Ok(PyArg::Float(input.trim().parse()?)),
+            Bool(_) => input
+                .trim()
+                .parse()
+                .map(PyArg::Bool)
+                .map_err(|e: std::str::ParseBoolError| e.to_string()),
+            Float(_) => input
+                .trim()
+                .parse()
+                .map(PyArg::Float)
+                .map_err(|e: std::num::ParseFloatError| e.to_string()),
             Complex(_) => {
-                let parts: Vec<&str> = input.split(',').collect();
-                if parts.len() != 2 {
-                    anyhow::bail!("Complex numbers must be in 'real,imag' format");
+                let Some((re, im)) = input.split_once(',') else {
+                    return Err("Complex numbers must be in 'real,imag' format".to_owned());
+                };
+                if im.contains(',') {
+                    return Err("Complex numbers must be in 'real,imag' format".to_owned());
                 }
-                Ok(PyArg::Complex(
-                    parts[0].trim().parse()?,
-                    parts[1].trim().parse()?,
-                ))
+                let real = re
+                    .trim()
+                    .parse()
+                    .map_err(|e: std::num::ParseFloatError| e.to_string())?;
+                let imag = im
+                    .trim()
+                    .parse()
+                    .map_err(|e: std::num::ParseFloatError| e.to_string())?;
+                Ok(PyArg::Complex(real, imag))
             }
-            Bytes(_) => Ok(PyArg::Bytes(hex::decode(input.trim())?)),
+            Bytes(_) => hex::decode(input.trim())
+                .map(PyArg::Bytes)
+                .map_err(|e| e.to_string()),
             FilePath(_) => Ok(PyArg::FilePath(PathBuf::from(input))),
             DirPath(_) => Ok(PyArg::DirPath(PathBuf::from(input))),
             PathlibPath(_) => Ok(PyArg::PathlibPath(PathBuf::from(input))),
@@ -153,7 +174,7 @@ impl PyArgumentSpec {
                 let items = input
                     .split(',')
                     .map(|part| element.parse(part.trim()))
-                    .collect::<anyhow::Result<Vec<_>>>()?;
+                    .collect::<Result<Vec<_>, _>>()?;
                 Ok(PyArg::List(items))
             }
             Optional { inner, .. } => {
